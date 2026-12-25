@@ -1,0 +1,102 @@
+package qrcode
+
+import octets
+import std.text
+
+fn made(value String, level Level) Code {
+    const out = Encode(value, level) else reason {
+        panic(reason)
+    }
+    out
+}
+
+fn repeated(part String, count usize) octets.Octets {
+    var out = octets.New()
+    while out.Len() < count {
+        out.AddText(part)
+    }
+    out
+}
+
+test "parts have the least bits" {
+    const digits = written(octets.FromText("01234567"), 1, false)
+    expect(digits.count == 41 && digits.data.Hex() == "10200c566180")
+    const capitals = written(octets.FromText("AC-42"), 1, false)
+    expect(capitals.count == 41 && capitals.data.Hex() == "2029cee72100")
+    // Three digits among letters are not worth a head of their own.
+    expect(written(octets.FromText("ab123cd"), 1, false).count == 68)
+    // Twenty of them are.
+    const long = octets.FromText("ab01234567890123456789cd")
+    expect(written(long, 1, false).count == 28 + 81 + 28)
+    const marked = written(octets.FromText("é"), 1, true)
+    expect(marked.count == 40 && marked.data.Hex() == "71a402c3a9")
+}
+
+test "a code holds as much as the standard says" {
+    const levels = [Level.L, Level.M, Level.Q, Level.H]
+    const digits [4]usize = [7089, 5596, 3993, 3057]
+    const capitals [4]usize = [4296, 3391, 2420, 1852]
+    const bytes [4]usize = [2953, 2331, 1663, 1273]
+    for index, level in levels {
+        checkMost(level, "7", digits[index])
+        checkMost(level, "Q", capitals[index])
+        checkMost(level, "q", bytes[index])
+    }
+}
+
+fn checkMost(level Level, part String, count usize) void {
+    var plan = NewPlan(level)
+    plan.Mask = .Some(0)
+    const full = plan.Encode(repeated(part, count)) else reason {
+        panic(reason)
+    }
+    expect(full.Version == 40)
+    match plan.Encode(repeated(part, count + 1)) {
+        Ok(code): panic("a code holds too much")
+        Err(reason): expect(reason == "the content is too long for a code")
+    }
+}
+
+test "the level rises for free" {
+    expect(made("HELLO", .L).Level == .H && made("HELLO", .L).Version == 1)
+    var plan = NewPlan(.L)
+    plan.Raises = false
+    const code = plan.Encode(octets.FromText("HELLO")) else reason {
+        panic(reason)
+    }
+    expect(code.Level == .L)
+}
+
+test "wrong plans are refused" {
+    var plan = NewPlan(.L)
+    plan.Mask = .Some(8)
+    expect(faultOf(plan) == "patterns go from 0 to 7")
+    plan.Mask = .None
+    plan.Most = 41
+    expect(faultOf(plan) == "versions go from 1 to 40")
+    plan.Most = 2
+    plan.Least = 3
+    expect(faultOf(plan) == "versions go from 1 to 40")
+}
+
+fn faultOf(plan Plan) String {
+    match plan.Encode(octets.New()) {
+        Ok(code): ""
+        Err(reason): text.Copy(reason)
+    }
+}
+
+test "a code is drawn" {
+    const code = made("0", .L)
+    expect(code.Size() == 21 && code.IsDark(0, 0) && !code.IsDark(1, 1))
+    expect(!code.IsDark(21, 0) && !code.IsDark(0, 21))
+    const image = code.SVG()
+    const first = "viewBox=\"0 0 29 29\""
+    expect(text.Contains(image, first) && text.Contains(image, "M4 4h7v1h-7z"))
+    const dark = code.Text(false)
+    const light = code.Text(true)
+    expect(text.StartsWith(dark, "█████████████████████████████\n"))
+    expect(text.StartsWith(light, "                             \n"))
+    expect(text.Contains(light, "\n    █▀▀▀▀▀█"))
+    expect(text.Contains(dark, "\n████ ▄▄▄▄▄ █"))
+}

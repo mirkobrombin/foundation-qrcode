@@ -1,0 +1,249 @@
+package qrcode
+
+import octets
+import vec
+
+// The ways to write characters: three digits in 10 bits, two capitals in 11,
+// or a byte in 8.
+enum mode {
+    digits
+    capitals
+    bytes
+}
+
+// Collects bits, the highest of each value first.
+struct bits {
+    data octets.Octets
+    count usize
+
+    fn put(&self, value u64, size u64) void {
+        var left = size
+        while left > 0 {
+            left -= 1
+            if self.count % 8 == 0 {
+                self.data.Push(0)
+            }
+            const bit = (value >> left) & 1
+            const at = self.count / 8
+            var shift u64 = 7
+            shift -= u64.From(self.count % 8)
+            const byte = self.data.At(at) | (bit << shift)
+            self.data.Set(at, byte)
+            self.count += 1
+        }
+    }
+}
+
+// Returns the number of a character among the 45 capitals, or 45.
+fn capitalOf(code u64) u64 {
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 90 return code - 55
+    const marks [9]u64 = [32, 36, 37, 42, 43, 45, 46, 47, 58]
+    var out u64 = 36
+    for mark in marks {
+        if mark == code return out
+        out += 1
+    }
+    45
+}
+
+fn isIn(mode mode, code u64) bool {
+    match mode {
+        digits: code >= 48 && code <= 57
+        capitals: capitalOf(code) < 45
+        bytes: true
+    }
+}
+
+// Returns the bits of the length of a part, which grow with the version.
+fn lengthBits(mode mode, version u64) u64 {
+    const range usize = 0 if version < 10 else 1
+    const place = range if version < 27 else 2
+    const digits [3]u64 = [10, 12, 14]
+    const capitals [3]u64 = [9, 11, 13]
+    const bytes [3]u64 = [8, 16, 16]
+    match mode {
+        digits: digits[place]
+        capitals: capitals[place]
+        bytes: bytes[place]
+    }
+}
+
+fn modeAt(index u64) mode {
+    if index == 0 return .digits
+    if index == 1 return .capitals
+    .bytes
+}
+
+// Returns the cost of one character in sixths of a bit.
+fn costIn(index u64) u64 {
+    const costs [3]u64 = [20, 33, 48]
+    costs[usize.From(index)]
+}
+
+// Returns the cost of the mark and the length of a part.
+fn headCost(index u64, version u64) u64 {
+    var bits = lengthBits(modeAt(index), version)
+    bits += 4
+    bits * 6
+}
+
+fn never() u64 {
+    1152921504606846976
+}
+
+// Returns for each byte the way to write it that makes the whole the shortest.
+// Changing the way costs a new head, and starts at a whole bit.
+fn waysOf(data octets.Octets, version u64) vec.Words {
+    var costs = vec.NewWords()
+    var from = vec.NewWords()
+    var way u64 = 0
+    while way < 3 {
+        costs.Push(headCost(way, version))
+        way += 1
+    }
+    var at usize = 0
+    while at < data.Len() {
+        const next = costsAfter(data.At(at), costs, version, &from)
+        costs = next
+        at += 1
+    }
+    var out = vec.NewWords()
+    out.Resize(data.Len(), 0)
+    way = cheapest(costs)
+    while at > 0 {
+        at -= 1
+        const before = from.At(at * 3 + usize.From(way))
+        // The table holds the way of this byte and that of the one before.
+        out.Set(at, before / 3)
+        way = before % 3
+    }
+    out
+}
+
+fn cheapest(costs vec.Words) u64 {
+    var out u64 = 0
+    var way u64 = 1
+    while way < 3 {
+        if costs.At(usize.From(way)) < costs.At(usize.From(out)) {
+            out = way
+        }
+        way += 1
+    }
+    out
+}
+
+fn costsAfter(
+    code u64,
+    costs vec.Words,
+    version u64,
+    &from vec.Words
+) vec.Words {
+    var here = vec.NewWords()
+    var way u64 = 0
+    while way < 3 {
+        const before = costs.At(usize.From(way))
+        const isOpen = isIn(modeAt(way), code) && before < never()
+        const cost = before + costIn(way)
+        const none = never()
+        here.Push(cost if isOpen else none)
+        way += 1
+    }
+    // The next byte may have another way, after a new head.
+    const best = cheapest(here)
+    const least = (here.At(usize.From(best)) + 5) / 6 * 6
+    var out = vec.NewWords()
+    way = 0
+    while way < 3 {
+        const head = headCost(way, version)
+        const stay = here.At(usize.From(way))
+        if stay <= least + head {
+            out.Push(stay)
+            from.Push(way * 3 + way)
+        } else {
+            out.Push(least + head)
+            from.Push(best * 3 + best)
+        }
+        way += 1
+    }
+    out
+}
+
+// Writes a content with the least bits for a version.
+fn written(data octets.Octets, version u64, isMarked bool) bits {
+    var out = bits { data = octets.New() count = 0 }
+    if isMarked {
+        // The mark for another alphabet, and the number of UTF-8.
+        out.put(7, 4)
+        out.put(26, 8)
+    }
+    const ways = waysOf(data, version)
+    var from usize = 0
+    while from < data.Len() {
+        const way = ways.At(from)
+        var end = from + 1
+        while end < data.Len() && ways.At(end) == way {
+            end += 1
+        }
+        writePart(&out, data.Part(from, end), modeAt(way), version)
+        from = end
+    }
+    out
+}
+
+fn writePart(
+    &out bits,
+    part octets.Octets,
+    mode mode,
+    version u64
+) void {
+    const marks [3]u64 = [1, 2, 4]
+    const mark = match mode {
+        digits: marks[0]
+        capitals: marks[1]
+        bytes: marks[2]
+    }
+    out.put(mark, 4)
+    out.put(u64.From(part.Len()), lengthBits(mode, version))
+    match mode {
+        digits: writeDigits(&out, part)
+        capitals: writeCapitals(&out, part)
+        bytes: writeBytes(&out, part)
+    }
+}
+
+fn writeDigits(&out bits, part octets.Octets) void {
+    var at usize = 0
+    while at < part.Len() {
+        var value u64 = 0
+        var size u64 = 1
+        var taken usize = 0
+        while taken < 3 && at < part.Len() {
+            value = value * 10 + part.At(at) - 48
+            size += 3
+            taken += 1
+            at += 1
+        }
+        out.put(value, size)
+    }
+}
+
+fn writeCapitals(&out bits, part octets.Octets) void {
+    var at usize = 0
+    while at + 1 < part.Len() {
+        const first = capitalOf(part.At(at))
+        out.put(first * 45 + capitalOf(part.At(at + 1)), 11)
+        at += 2
+    }
+    if at < part.Len() {
+        out.put(capitalOf(part.At(at)), 6)
+    }
+}
+
+fn writeBytes(&out bits, part octets.Octets) void {
+    var at usize = 0
+    while at < part.Len() {
+        out.put(part.At(at), 8)
+        at += 1
+    }
+}

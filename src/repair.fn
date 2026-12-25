@@ -1,0 +1,106 @@
+package qrcode
+
+import octets
+
+// Multiplies in the field of 256 numbers that the repair works in.
+fn times(left u64, right u64) u64 {
+    var out u64 = 0
+    var bit u64 = 8
+    while bit > 0 {
+        bit -= 1
+        out = out << 1
+        if out > 255 {
+            out = out ^ 285
+        }
+        if ((right >> bit) & 1) == 1 {
+            out = out ^ left
+        }
+    }
+    out
+}
+
+// Returns the polynomial whose roots are the first powers of two.
+fn divisorOf(size usize) octets.Octets {
+    var out = octets.New()
+    out.Resize(size, 0)
+    out.Set(size - 1, 1)
+    var root u64 = 1
+    var round usize = 0
+    while round < size {
+        var at usize = 0
+        while at < size {
+            var value = times(out.At(at), root)
+            if at + 1 < size {
+                value = value ^ out.At(at + 1)
+            }
+            out.Set(at, value)
+            at += 1
+        }
+        root = times(root, 2)
+        round += 1
+    }
+    out
+}
+
+// Returns the bytes that repair a block.
+fn repairOf(block octets.Octets, divisor octets.Octets) octets.Octets {
+    const size = divisor.Len()
+    var out = octets.New()
+    out.Resize(size, 0)
+    var at usize = 0
+    while at < block.Len() {
+        const factor = block.At(at) ^ out.At(0)
+        var place usize = 0
+        while place < size {
+            var value = times(divisor.At(place), factor)
+            if place + 1 < size {
+                value = value ^ out.At(place + 1)
+            }
+            out.Set(place, value)
+            place += 1
+        }
+        at += 1
+    }
+    out
+}
+
+// Splits a content into blocks, adds the repair, and mixes the bytes of all
+// blocks, so that a stain hurts each only a little.
+fn mixed(content octets.Octets, level Level, version u64) octets.Octets {
+    const count = blockCount(level, version)
+    const repair = repairSize(level, version)
+    const short = content.Len() / count
+    // The last blocks have one byte more.
+    const shorts = count - content.Len() % count
+    const divisor = divisorOf(repair)
+    var fixes = octets.New()
+    var from usize = 0
+    var block usize = 0
+    while block < count {
+        const size = short if block < shorts else short + 1
+        fixes.Add(repairOf(content.Part(from, from + size), divisor))
+        from += size
+        block += 1
+    }
+    var out = octets.New()
+    var at usize = 0
+    while at <= short {
+        block = shorts if at == short else 0
+        while block < count {
+            const longer = block - shorts if block > shorts else 0
+            out.Push(content.At(block * short + longer + at))
+            block += 1
+        }
+        at += 1
+    }
+    at = 0
+    while at < repair {
+        block = 0
+        while block < count {
+            out.Push(fixes.At(block * repair + at))
+            block += 1
+        }
+        at += 1
+    }
+    out
+}

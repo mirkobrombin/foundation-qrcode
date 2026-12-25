@@ -1,0 +1,77 @@
+package qrcode
+
+import std.format
+import vec
+
+methods Code {
+    // Draws the code with block letters for a terminal, two rows of fields in
+    // each line, with the free border that readers need. The letters stand for
+    // the light fields, as terminals are dark. Ask for `isLight` for a terminal
+    // with a light ground.
+    fn Text(self, isLight bool) String {
+        var out = vec.NewText()
+        const end = self.Size() + 8
+        var y usize = 0
+        while y < end {
+            var x usize = 0
+            while x < end {
+                const upper = self.isDrawn(x, y, isLight)
+                const lower = y + 1 < end && self.isDrawn(x, y + 1, isLight)
+                out.Add(halves(upper, lower))
+                x += 1
+            }
+            out.Add("\n")
+            y += 2
+        }
+        out.Take()
+    }
+
+    fn isDrawn(self, x usize, y usize, isLight bool) bool {
+        const isInside = x >= 4 && y >= 4
+        const isDark = isInside && self.IsDark(x - 4, y - 4)
+        isDark == isLight
+    }
+
+    // Draws the code as an SVG image, dark on white, with the free border that
+    // readers need. It has a size of its own only in relation, so give it one
+    // where you show it.
+    fn SVG(self) String {
+        const side = format.U64(u64.From(self.Size() + 8))
+        var out = vec.NewText()
+        out.Add("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ")
+        out.Add(side + " " + side + "\" shape-rendering=\"crispEdges\">")
+        out.Add("<path fill=\"#fff\" d=\"M0 0h" + side + "v" + side + "H0z\"/>")
+        out.Add("<path d=\"")
+        var y usize = 0
+        while y < self.Size() {
+            self.drawRow(y, &out)
+            y += 1
+        }
+        out.Add("\"/></svg>\n")
+        out.Take()
+    }
+
+    fn drawRow(self, y usize, &out vec.Text) void {
+        var x usize = 0
+        while x < self.Size() {
+            const from = x
+            while self.IsDark(x, y) {
+                x += 1
+            }
+            if x > from {
+                const run = format.U64(u64.From(x - from))
+                out.Add("M" + format.U64(u64.From(from + 4)) + " ")
+                out.Add(format.U64(u64.From(y + 4)) + "h" + run)
+                out.Add("v1h-" + run + "z")
+            }
+            x += 1
+        }
+    }
+}
+
+fn halves(upper bool, lower bool) String {
+    if upper && lower return "█"
+    if upper return "▀"
+    if lower return "▄"
+    " "
+}

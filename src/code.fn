@@ -1,0 +1,295 @@
+package qrcode
+
+import octets
+
+// A code: a square of dark and light fields.
+struct Code {
+    // Tells the size, from 1 to 40.
+    Version u64
+    // Tells how much of the code may be lost.
+    Level Level
+    // Tells which of the eight patterns lies over the content.
+    Mask u64
+    size usize
+    fields octets.Octets
+    // Marks the fields that are the same for every content.
+    fixed octets.Octets
+
+    // Returns how many fields a side has, without the free border.
+    fn Size(self) usize {
+        self.size
+    }
+
+    // Tells whether a field is dark. Fields outside of the code are light.
+    fn IsDark(self, x usize, y usize) bool {
+        if x >= self.size || y >= self.size return false
+        self.fields.At(y * self.size + x) == 1
+    }
+
+    fn put(&self, x usize, y usize, isDark bool) void {
+        const at = y * self.size + x
+        self.fields.Set(at, 1 if isDark else 0)
+        self.fixed.Set(at, 1)
+    }
+
+    fn drawFixed(&self) void {
+        var at usize = 0
+        while at < self.size {
+            self.put(6, at, at % 2 == 0)
+            self.put(at, 6, at % 2 == 0)
+            at += 1
+        }
+        self.drawCorner(0, 0)
+        self.drawCorner(self.size - 7, 0)
+        self.drawCorner(0, self.size - 7)
+        const count = markCount(self.Version)
+        var row usize = 0
+        while row < count {
+            var column usize = 0
+            while column < count {
+                self.drawMark(row, column, count - 1)
+                column += 1
+            }
+            row += 1
+        }
+        self.drawFormat()
+        self.drawVersion()
+    }
+
+    // Draws one of the three large squares, with the light line around it.
+    fn drawCorner(&self, left usize, top usize) void {
+        var y usize = 0
+        while y < 9 {
+            var x usize = 0
+            while x < 9 {
+                // The square is one field into this area.
+                const isInside = left + x >= 1 && top + y >= 1 &&
+                    left + x <= self.size && top + y <= self.size
+                if isInside {
+                    const isDark = ringOf(x, y, 4) != 2 && ringOf(x, y, 4) != 4
+                    self.put(left + x - 1, top + y - 1, isDark)
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    fn drawMark(&self, row usize, column usize, last usize) void {
+        const isTop = row == 0 && (column == 0 || column == last)
+        if isTop || (row == last && column == 0) return
+        const left = markPlace(self.Version, column) - 2
+        const top = markPlace(self.Version, row) - 2
+        var y usize = 0
+        while y < 5 {
+            var x usize = 0
+            while x < 5 {
+                self.put(left + x, top + y, ringOf(x, y, 2) != 1)
+                x += 1
+            }
+            y += 1
+        }
+    }
+
+    // Draws the level and the pattern, twice.
+    fn drawFormat(&self) void {
+        const word = formatWord(self.Level, self.Mask)
+        const last = self.size - 1
+        var at usize = 0
+        while at < 15 {
+            const isDark = ((word >> u64.From(at)) & 1) == 1
+            if at < 8 {
+                self.put(8, at if at < 6 else at + 1, isDark)
+                self.put(last - at, 8, isDark)
+            } else {
+                self.put(7 if at == 8 else 14 - at, 8, isDark)
+                self.put(8, self.size - 15 + at, isDark)
+            }
+            at += 1
+        }
+        self.put(8, self.size - 8, true)
+    }
+
+    fn drawVersion(&self) void {
+        if self.Version < 7 return
+        var rest = self.Version
+        var round = 0
+        while round < 12 {
+            rest = (rest << 1) ^ ((rest >> 11) * 7973)
+            round += 1
+        }
+        const word = (self.Version << 12) | rest
+        var at usize = 0
+        while at < 18 {
+            const isDark = ((word >> u64.From(at)) & 1) == 1
+            const far = self.size - 11 + at % 3
+            self.put(far, at / 3, isDark)
+            self.put(at / 3, far, isDark)
+            at += 1
+        }
+    }
+
+    // Writes the bytes in columns of two, up and down in turn.
+    fn drawContent(&self, data octets.Octets) void {
+        var bit usize = 0
+        var right = self.size - 1
+        var isUp = true
+        while true {
+            var step usize = 0
+            while step < self.size * 2 {
+                const row = step / 2
+                const y = self.size - 1 - row if isUp else row
+                const at = y * self.size + right - step % 2
+                if self.fixed.At(at) == 0 && bit < data.Len() * 8 {
+                    self.fields.Set(at, bitOf(data, bit))
+                    bit += 1
+                }
+                step += 1
+            }
+            if right == 1 {
+                break
+            }
+            isUp = !isUp
+            // The dotted line takes a column of its own.
+            const isDotted = right == 8
+            right -= 3 if isDotted else 2
+        }
+    }
+
+    // Turns the fields of a pattern around. Doing it twice changes nothing.
+    fn turn(&self, mask u64) void {
+        var y u64 = 0
+        var at usize = 0
+        while at < self.fields.Len() {
+            const x = u64.From(at % self.size)
+            y = u64.From(at / self.size)
+            if self.fixed.At(at) == 0 && isTurned(mask, x, y) {
+                self.fields.Set(at, 1 - self.fields.At(at))
+            }
+            at += 1
+        }
+    }
+}
+
+// Returns one bit of some bytes, counted from the highest of the first.
+fn bitOf(data octets.Octets, at usize) u64 {
+    const byte = data.At(at / 8)
+    var shift u64 = 7
+    shift -= u64.From(at % 8)
+    (byte >> shift) & 1
+}
+
+fn gap(left usize, right usize) usize {
+    left - right if left > right else right - left
+}
+
+// Returns in which square around a middle a field is.
+fn ringOf(x usize, y usize, middle usize) usize {
+    const across = gap(x, middle)
+    const down = gap(y, middle)
+    across if across > down else down
+}
+
+fn formatWord(level Level, mask u64) u64 {
+    const values [4]u64 = [1, 0, 3, 2]
+    const value = match level {
+        L: values[0]
+        M: values[1]
+        Q: values[2]
+        H: values[3]
+    }
+    const data = (value << 3) | mask
+    var rest = data
+    var round = 0
+    while round < 10 {
+        rest = (rest << 1) ^ ((rest >> 9) * 1335)
+        round += 1
+    }
+    ((data << 10) | rest) ^ 21522
+}
+
+fn isTurned(mask u64, x u64, y u64) bool {
+    const product = x * y
+    if mask < 4 {
+        if mask == 0 return (x + y) % 2 == 0
+        if mask == 1 return y % 2 == 0
+        if mask == 2 return x % 3 == 0
+        return (x + y) % 3 == 0
+    }
+    if mask == 4 return (x / 3 + y / 2) % 2 == 0
+    if mask == 5 return product % 2 + product % 3 == 0
+    if mask == 6 return (product % 2 + product % 3) % 2 == 0
+    ((x + y) % 2 + product % 3) % 2 == 0
+}
+
+// Counts what makes a code hard to read, by the four rules of the standard.
+fn faultsOf(code Code) u64 {
+    var out u64 = 0
+    var dark u64 = 0
+    var line usize = 0
+    while line < code.size {
+        out += lineFaults(code, line, false)
+        out += lineFaults(code, line, true)
+        var x usize = 0
+        while x < code.size {
+            if code.IsDark(x, line) {
+                dark += 1
+            }
+            if isBlock(code, x, line) {
+                out += 3
+            }
+            x += 1
+        }
+        line += 1
+    }
+    const all = u64.From(code.size * code.size)
+    const double = dark * 20
+    const off = double - all * 10 if double > all * 10
+    else all * 10 - double
+    out + off / all * 10
+}
+
+// Tells whether four neighbours have the same colour.
+fn isBlock(code Code, x usize, y usize) bool {
+    if x + 1 >= code.size || y + 1 >= code.size return false
+    const colour = code.IsDark(x, y)
+    code.IsDark(x + 1, y) == colour && code.IsDark(x, y + 1) == colour &&
+        code.IsDark(x + 1, y + 1) == colour
+}
+
+fn isDarkAlong(code Code, line usize, at usize, isColumn bool) bool {
+    if isColumn return code.IsDark(line, at)
+    code.IsDark(at, line)
+}
+
+// Counts long runs of a colour, and what looks like a corner.
+fn lineFaults(code Code, line usize, isColumn bool) u64 {
+    var out u64 = 0
+    var run u64 = 0
+    var before = false
+    // Holds the last eleven fields as bits.
+    var last u64 = 0
+    var at usize = 0
+    while at < code.size {
+        const isDark = isDarkAlong(code, line, at, isColumn)
+        if at > 0 && isDark == before {
+            run += 1
+        } else {
+            run = 1
+        }
+        if run == 5 {
+            out += 3
+        }
+        if run > 5 {
+            out += 1
+        }
+        before = isDark
+        last = ((last << 1) & 2047) | (1 if isDark else 0)
+        at += 1
+        // Dark, light, three dark, light, dark, with four light at a side.
+        if at >= 11 && (last == 1488 || last == 93) {
+            out += 40
+        }
+    }
+    out
+}

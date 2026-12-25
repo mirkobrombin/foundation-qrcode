@@ -1,0 +1,122 @@
+package qrcode
+
+// How much of a code may be lost before it cannot be read any more.
+enum Level {
+    // Bears the loss of about 7 percent.
+    L
+    // Bears the loss of about 15 percent.
+    M
+    // Bears the loss of about 25 percent.
+    Q
+    // Bears the loss of about 30 percent.
+    H
+}
+
+// Returns the bytes for repair in each block.
+fn repairSize(level Level, version u64) usize {
+    const small [40]usize = [
+        7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30,
+        28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+        30, 30, 30, 30
+    ]
+    const middle [40]usize = [
+        10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26,
+        26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+        28, 28, 28, 28
+    ]
+    const large [40]usize = [
+        13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28,
+        26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+        30, 30, 30, 30
+    ]
+    const largest [40]usize = [
+        17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28,
+        26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+        30, 30, 30, 30
+    ]
+    const at = usize.From(version - 1)
+    match level {
+        L: small[at]
+        M: middle[at]
+        Q: large[at]
+        H: largest[at]
+    }
+}
+
+// Returns into how many blocks the bytes are split.
+fn blockCount(level Level, version u64) usize {
+    const small [40]usize = [
+        1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9,
+        10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25
+    ]
+    const middle [40]usize = [
+        1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17,
+        17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47,
+        49
+    ]
+    const large [40]usize = [
+        1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20,
+        23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62,
+        65, 68
+    ]
+    const largest [40]usize = [
+        1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25,
+        25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74,
+        77, 81
+    ]
+    const at = usize.From(version - 1)
+    match level {
+        L: small[at]
+        M: middle[at]
+        Q: large[at]
+        H: largest[at]
+    }
+}
+
+// Returns how many alignment marks stand in a row, with those that the corners
+// cover.
+fn markCount(version u64) usize {
+    if version == 1 return 0
+    usize.From(version) / 7 + 2
+}
+
+// Returns where the middle of an alignment mark is.
+fn markPlace(version u64, at usize) usize {
+    if at == 0 return 6
+    const size = sizeOfVersion(version)
+    const count = markCount(version)
+    const span = size - 13
+    // The gaps are even, and the first one takes what is left over.
+    const wide = (span + count - 2) / (count - 1)
+    const even = wide + wide % 2
+    const third usize = 26
+    const step = third if version == 32 else even
+    size - 7 - (count - 1 - at) * step
+}
+
+fn sizeOfVersion(version u64) usize {
+    usize.From(version) * 4 + 17
+}
+
+// Returns how many bytes a code has, for the content and the repair.
+fn byteCount(version u64) usize {
+    const size = sizeOfVersion(version)
+    const marks = markCount(version)
+    // The three corners with their format, and the two dotted lines.
+    var taken usize = 223
+    taken += (size - 16) * 2
+    if marks > 0 {
+        taken += (marks * marks - 3) * 25
+        // Marks on the dotted lines share five fields with them.
+        taken -= (marks - 2) * 10
+    }
+    if version >= 7 {
+        taken += 36
+    }
+    (size * size - taken) / 8
+}
+
+// Returns how many bytes of content a code has.
+fn contentSize(level Level, version u64) usize {
+    byteCount(version) - repairSize(level, version) * blockCount(level, version)
+}

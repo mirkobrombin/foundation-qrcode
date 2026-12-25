@@ -1,0 +1,160 @@
+package qrcode
+
+import octets
+
+// How to make a code.
+struct Plan {
+    // Holds how much of the code may be lost.
+    Level Level
+    // Tells whether to take a higher level when the code does not grow by it.
+    Raises bool
+    // Holds the smallest version to take, from 1 to 40.
+    Least u64
+    // Holds the largest version to take, from 1 to 40.
+    Most u64
+    // Holds the pattern to take, from 0 to 7. Without it the one that is the
+    // easiest to read is found.
+    Mask Option<u64>
+    // Tells whether to mark a content in UTF-8 as such, when it has more than
+    // plain letters. Without the mark some readers guess another alphabet.
+    MarksText bool
+
+    // Makes a code of bytes.
+    fn Encode(self, data octets.Octets) Result<Code, String> {
+        if self.Least < 1 || self.Most > 40 || self.Least > self.Most {
+            return .Err("versions go from 1 to 40")
+        }
+        const mask = self.Mask else {
+            return self.fitted(data)
+        }
+        if mask > 7 return .Err("patterns go from 0 to 7")
+        self.fitted(data)
+    }
+
+    fn fitted(self, data octets.Octets) Result<Code, String> {
+        const isMarked = self.MarksText && isWide(data)
+        var version = self.Least
+        while version <= self.Most {
+            if contentSize(self.Level, version) * 8 >= data.Len() * 3 {
+                const bits = written(data, version, isMarked)
+                if bits.count <= contentSize(self.Level, version) * 8 {
+                    return .Ok(self.draw($bits, version))
+                }
+            }
+            version += 1
+        }
+        .Err("the content is too long for a code")
+    }
+
+    fn draw(self, $bits bits, version u64) Code {
+        const level = self.levelFor(bits.count, version)
+        const content = filled($bits, contentSize(level, version))
+        const data = mixed(content, level, version)
+        const size = sizeOfVersion(version)
+        var blank = octets.New()
+        blank.Resize(size * size, 0)
+        var code = Code {
+            Version = version
+            Level = level
+            Mask = 0
+            size = size
+            fields = blank.Copy()
+            fixed = blank.Copy()
+        }
+        code.drawFixed()
+        code.drawContent(data)
+        const mask = maskOf(self.Mask, code)
+        code.turn(mask)
+        code.Mask = mask
+        code.drawFormat()
+        code
+    }
+
+    fn levelFor(self, count usize, version u64) Level {
+        var out = self.Level
+        if !self.Raises return out
+        const levels = [Level.M, Level.Q, Level.H]
+        for level in levels {
+            const isMore = contentSize(level, version) <
+                contentSize(out, version)
+            if isMore && count <= contentSize(level, version) * 8 {
+                out = level
+            }
+        }
+        out
+    }
+}
+
+// Ends a content, and fills the code up with the two bytes for that.
+fn filled($start bits, size usize) octets.Octets {
+    var bits = start
+    const free = size * 8 - bits.count
+    bits.put(0, u64.From(free if free < 4 else 4))
+    var out = bits.data.Copy()
+    var isFirst = true
+    while out.Len() < size {
+        out.Push(236 if isFirst else 17)
+        isFirst = !isFirst
+    }
+    out
+}
+
+fn maskOf(wanted Option<u64>, code Code) u64 {
+    const mask = wanted else {
+        return bestMask(code)
+    }
+    mask
+}
+
+fn bestMask(start Code) u64 {
+    var code = Code {
+        Version = start.Version
+        Level = start.Level
+        Mask = 0
+        size = start.size
+        fields = start.fields.Copy()
+        fixed = start.fixed.Copy()
+    }
+    var best u64 = 0
+    var least u64 = 0
+    var mask u64 = 0
+    while mask < 8 {
+        code.Mask = mask
+        code.turn(mask)
+        code.drawFormat()
+        const faults = faultsOf(code)
+        if mask == 0 || faults < least {
+            best = mask
+            least = faults
+        }
+        code.turn(mask)
+        mask += 1
+    }
+    best
+}
+
+// Tells whether a content is a text with more than plain letters.
+fn isWide(data octets.Octets) bool {
+    var at usize = 0
+    while at < data.Len() && data.At(at) < 128 {
+        at += 1
+    }
+    at < data.Len() && data.Text().IsSome()
+}
+
+// Returns the plan that `Encode` follows.
+fn NewPlan(level Level) Plan {
+    Plan {
+        Level = level
+        Raises = true
+        Least = 1
+        Most = 40
+        Mask = .None
+        MarksText = true
+    }
+}
+
+// Makes the smallest code of a text that bears the losses of a level, or more.
+fn Encode(value String, level Level) Result<Code, String> {
+    NewPlan(level).Encode(octets.FromText(value))
+}

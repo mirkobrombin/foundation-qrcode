@@ -1,0 +1,100 @@
+package qrcode
+
+import octets
+import std.format
+import std.fs
+import std.parse
+
+fn word(&from octets.Reader) String {
+    var out = octets.New()
+    while true {
+        const byte = from.Byte() else {
+            panic("the codes are cut short")
+        }
+        if byte == 32 || byte == 10 {
+            break
+        }
+        out.Push(byte)
+    }
+    const value = out.Text() else {
+        panic("no text")
+    }
+    value
+}
+
+fn number(value String) u64 {
+    const out = parse.U64(value) else {
+        panic("no number")
+    }
+    out
+}
+
+fn levelOf(name String) Level {
+    if name == "L" return .L
+    if name == "M" return .M
+    if name == "Q" return .Q
+    .H
+}
+
+// Counts the fields that differ from those of another program.
+fn differences(code Code, fields octets.Octets) usize {
+    var out usize = 0
+    var at usize = 0
+    while at < code.Size() * code.Size() {
+        const isDark = bitOf(fields, at) == 1
+        if code.IsDark(at % code.Size(), at / code.Size()) != isDark {
+            out += 1
+        }
+        at += 1
+    }
+    out
+}
+
+test "codes are those of another program" {
+    const file = fs.ReadBytesSync("testdata/codes.bin", 4194304) else {
+        panic("cannot read the codes")
+    }
+    const all = octets.FromBytes(file)
+    var from = octets.Read($all)
+    var seen = 0
+    var others = 0
+    while from.Left() > 0 {
+        const version = number(word(&from))
+        const level = word(&from)
+        const wanted = word(&from)
+        const mask = number(word(&from))
+        const content = octets.FromHex(word(&from)) else {
+            panic("not hexadecimal")
+        }
+        var plan = NewPlan(levelOf(level))
+        plan.Raises = false
+        plan.MarksText = false
+        plan.Least = version
+        plan.Most = version
+        plan.Mask = .Some(mask)
+        const code = plan.Encode(content) else reason {
+            panic(level + format.U64(version) + ": " + reason)
+        }
+        const size = (code.Size() * code.Size() + 7) / 8
+        const fields = from.Take(size) else {
+            panic("the codes are cut short")
+        }
+        if differences(code, fields) != 0 {
+            panic("version " + format.U64(version) + level + " differs")
+        }
+        if wanted == "-" {
+            plan.Mask = .None
+            const free = plan.Encode(content) else reason {
+                panic(reason)
+            }
+            if free.Mask != mask {
+                others += 1
+            }
+        }
+        seen += 1
+    }
+    expect(seen == 280)
+    if others > 0 {
+        panic(format.I64(i64.From(others)) + " patterns differ")
+    }
+}
